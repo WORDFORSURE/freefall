@@ -171,3 +171,17 @@ def test_keep_local_omits_macos_settings_hint_off_darwin(monkeypatch):
     monkeypatch.setattr(egress.sys, "platform", "darwin")
     mac_notes = egress.keep_local(cfg_mac)
     assert any("Settings > Voice, or --stt parakeet:v3" in n for n in mac_notes)
+
+
+def test_voice_check_omits_macos_settings_hint_off_darwin(monkeypatch):
+    from freefall import cli
+    from freefall.config import Config
+
+    cfg = Config(provider="ollama:qwen3.5:9b", stt="off", decider="local")
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    line, fix = cli.voice_check(cfg)
+    assert fix is None and "--stt parakeet:v3" in line and "Settings > Voice" not in line
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    mac_line, mac_fix = cli.voice_check(cfg)
+    assert mac_fix is None and "Settings > Voice" in mac_line
