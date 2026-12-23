@@ -156,3 +156,18 @@ def test_the_brain_start_notes_say_what_was_kept_local(env):
     notes = serve_notes(cfg)
     assert notes[:2] == cfg.kept_local
     assert not any("safety checker" in n and "has no key" in n for n in notes)
+
+
+def test_keep_local_omits_macos_settings_hint_off_darwin(monkeypatch):
+    from freefall.config import Config
+    from freefall.safety import egress
+
+    cfg = Config(provider="ollama:qwen3.5:9b", named=frozenset({"provider"}))
+    monkeypatch.setattr(egress.sys, "platform", "win32")
+    notes = egress.keep_local(cfg)
+    assert any("--stt parakeet:v3" in n and "Settings > Voice" not in n for n in notes)
+
+    cfg_mac = Config(provider="ollama:qwen3.5:9b", named=frozenset({"provider"}))
+    monkeypatch.setattr(egress.sys, "platform", "darwin")
+    mac_notes = egress.keep_local(cfg_mac)
+    assert any("Settings > Voice, or --stt parakeet:v3" in n for n in mac_notes)

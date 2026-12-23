@@ -91,7 +91,9 @@ def keep_local(cfg: Config) -> list[str]:
     if not is_local("provider", cfg.provider, cfg):
         return []
     return keep_unnamed_local(
-        cfg, f"your model {cfg.provider} runs on this computer", "Settings > Voice, or --stt parakeet:v3"
+        cfg,
+        f"your model {cfg.provider} runs on this computer",
+        "Settings > Voice, or --stt parakeet:v3" if sys.platform == "darwin" else "--stt parakeet:v3",
     )
 
 
