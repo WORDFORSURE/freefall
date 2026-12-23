@@ -23,6 +23,8 @@ never replaced by another backend.
 
 from __future__ import annotations
 
+import sys
+
 from urllib.parse import urlsplit
 
 from ..config import Config, _is_loopback, split_spec
