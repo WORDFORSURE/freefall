@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 
-from freefall.act.focus import WinFrontApp, bring_to_front
+from freefall.act.focus import WinFrontApp, WinTarget, bring_to_front
 
 
 class FakeUser32:
@@ -51,12 +51,6 @@ class FakeUser32:
         buf.value = title
         return len(title)
 
-    def EnumWindows(self, callback, lparam):
-        for hwnd in self.windows:
-            if not callback(hwnd, lparam):
-                break
-        return 1
-
 
 class FakeKernel32:
     def __init__(self, paths: dict[int, str]):
@@ -90,12 +84,12 @@ def test_win_front_app_reads_pid_bundle_and_sanitized_title():
     k32 = FakeKernel32({501: r"C:\Windows\System32\notepad.exe"})
     front = WinFrontApp(user32=u32, kernel32=k32)
 
-    assert front.front_pid() == 501
-    assert front.bundle_id(501) == "windows.notepad"
+    assert front.front_pid() == WinTarget(10, 501, 100)
+    assert front.bundle_id(WinTarget(10, 501, 100)) == "windows.notepad"
     assert 501 in k32.closed
-    name = front.app_name(501)
+    name = front.app_name(WinTarget(10, 501, 100))
     assert name is not None and len(name) == 60 and "\x1b" not in name
-    assert not front.open_app(501)
+    assert not front.open_app(WinTarget(10, 501, 100))
 
 
 def test_win_front_app_activates_and_restores_minimized_target():
@@ -109,10 +103,11 @@ def test_win_front_app_activates_and_restores_minimized_target():
     k32 = FakeKernel32({})
     front = WinFrontApp(user32=u32, kernel32=k32)
 
-    assert bring_to_front(front, 501, timeout_s=0.1, poll_s=0.05, sleep=lambda s: None) == "activate"
+    target = WinTarget(10, 501, 100)
+    assert bring_to_front(front, target, timeout_s=0.1, poll_s=0.05, sleep=lambda s: None) == "activate"
     assert u32.restored == [(10, 9)]
     assert u32.activated == [10]
-    assert front.front_pid() == 501
+    assert front.front_pid() == WinTarget(10, 501, 100)
 
 
 def test_win_front_app_fails_closed_when_window_missing_or_refused():
@@ -120,6 +115,75 @@ def test_win_front_app_fails_closed_when_window_missing_or_refused():
     k32 = FakeKernel32({})
     front = WinFrontApp(user32=u32, kernel32=k32)
 
-    assert bring_to_front(front, 999, timeout_s=0.1, poll_s=0.05, sleep=lambda s: None) is None
-    assert front.bundle_id(999) is None
-    assert front.app_name(999) is None
+    missing = WinTarget(99, 999, 100)
+    assert bring_to_front(front, missing, timeout_s=0.1, poll_s=0.05, sleep=lambda s: None) is None
+    assert front.bundle_id(missing) is None
+    assert front.app_name(missing) is None
+
+
+def test_same_process_and_thread_cannot_substitute_another_window():
+    u32 = FakeUser32({11: {"pid": 501}, 10: {"pid": 501}, 20: {"pid": 502}}, fg=10)
+    front = WinFrontApp(u32, FakeKernel32({}))
+    target = front.front_pid()
+    assert target == WinTarget(10, 501, 100)
+    u32.fg = 11
+    assert front.front_pid() != target
+    assert bring_to_front(front, target, sleep=lambda _: None) == "activate"
+    assert u32.activated == [10]
+    u32.fg = 20
+    del u32.windows[10]
+    assert bring_to_front(front, target, sleep=lambda _: None) is None
+    assert u32.activated == [10]
+
+
+def test_reused_handle_hidden_window_and_unreadable_owner_are_refused():
+    u32 = FakeUser32({10: {"pid": 501}, 20: {"pid": 502}}, fg=10)
+    front = WinFrontApp(u32, FakeKernel32({501: r"C:\Windows\notepad.exe"}))
+    target = front.front_pid()
+    assert target is not None
+    u32.fg = 20
+    for info in ({"pid": 503}, {"pid": 501, "tid": 77}, {"pid": 501, "visible": False}, {"pid": 501, "tid": 0}):
+        u32.windows[10] = info
+        assert bring_to_front(front, target, sleep=lambda _: None) is None
+        assert front.bundle_id(target) is None
+        assert front.app_name(target) is None
+    assert u32.activated == []
+
+
+def test_activation_refusal_and_false_success_do_not_pass_readback():
+    u32 = FakeUser32({10: {"pid": 501, "obeys": False}, 20: {"pid": 502}}, fg=20)
+    front = WinFrontApp(u32, FakeKernel32({}))
+    target = WinTarget(10, 501, 100)
+    assert bring_to_front(front, target, sleep=lambda _: None) is None
+    u32.SetForegroundWindow = lambda hwnd: 1
+    assert bring_to_front(front, target, sleep=lambda _: None) is None
+    assert u32.fg == 20
+
+
+def test_window_replaced_during_restore_is_not_activated():
+    class ReplacingUser32(FakeUser32):
+        def ShowWindow(self, hwnd, cmd):
+            self.windows[hwnd]["tid"] = 101
+            return 1
+
+    u32 = ReplacingUser32({10: {"pid": 501, "iconic": True}, 20: {"pid": 502}}, fg=20)
+    front = WinFrontApp(u32, FakeKernel32({}))
+    assert bring_to_front(front, WinTarget(10, 501, 100), sleep=lambda _: None) is None
+    assert u32.activated == []
+
+
+def test_confirmation_readback_rejects_a_sibling_window_after_activation():
+    # Simulate the terminal taking focus for approval. Activation succeeds,
+    # but another window of the same process takes focus before readback.
+    u32 = FakeUser32({10: {"pid": 501}, 11: {"pid": 501}, 20: {"pid": 502}}, fg=10)
+    front = WinFrontApp(u32, FakeKernel32({}))
+    target = front.front_pid()
+    assert target is not None
+    u32.fg = 20
+
+    def switch_window(_seconds):
+        u32.fg = 11
+
+    assert bring_to_front(front, target, sleep=switch_window) is None
+    assert u32.activated == [10]
+    assert front.front_pid() == WinTarget(11, 501, 100)
