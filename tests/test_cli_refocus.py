@@ -1,4 +1,4 @@
-"""Approved keyboard lines go to the target app, not the terminal (issue #236).
+﻿"""Approved keyboard lines go to the target app, not the terminal (issue #236).
 
 The CLI posts keys to whichever app has focus. To answer a terminal
 confirmation the user brings the terminal forward, so the brain records the
@@ -846,9 +846,13 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_platform_front_app_readers(monkeypatch):
+    from freefall.act.focus import WinFrontApp
+
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
+    monkeypatch.setattr(focus.sys, "platform", "win32")
+    assert isinstance(make_front_app(), WinFrontApp)
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
 
@@ -947,3 +951,5 @@ def test_mac_app_name_reads_a_printable_display_name(monkeypatch, out, name):
     calls = fake_mac(monkeypatch, out)
     assert MacFrontApp().app_name(4242) == name
     assert calls == [[focus.LSAPPINFO, "info", "-only", "name", "#4242"]]
+
+
