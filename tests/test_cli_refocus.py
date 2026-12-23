@@ -1,4 +1,4 @@
-﻿"""Approved keyboard lines go to the target app, not the terminal (issue #236).
+"""Approved keyboard lines go to the target app, not the terminal (issue #236).
 
 The CLI posts keys to whichever app has focus. To answer a terminal
 confirmation the user brings the terminal forward, so the brain records the
@@ -951,5 +951,3 @@ def test_mac_app_name_reads_a_printable_display_name(monkeypatch, out, name):
     calls = fake_mac(monkeypatch, out)
     assert MacFrontApp().app_name(4242) == name
     assert calls == [[focus.LSAPPINFO, "info", "-only", "name", "#4242"]]
-
-

@@ -1,4 +1,4 @@
-﻿"""Bring the target app back to the front before keyboard input (issue #236)."""
+"""Bring the target app back to the front before keyboard input (issue #236)."""
 
 from __future__ import annotations
 
@@ -78,6 +78,8 @@ class MacFrontApp:
         except Exception:
             return False
         return done.returncode == 0
+
+
 class WinFrontApp:
     """Windows frontmost-window reader and activator using Win32 APIs."""
 

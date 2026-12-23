@@ -1,4 +1,4 @@
-﻿"""Windows front-app reader and activator (`WinFrontApp`) offline tests."""
+"""Windows front-app reader and activator (`WinFrontApp`) offline tests."""
 
 from __future__ import annotations
 
