@@ -1854,8 +1854,14 @@ class Brain:
         rejected = False
         skipped: list[str] = []
 
+        # StreamGuard catches replayed transport chunks. A planner can also
+        # generate distinct copies of one action before seeing a new frame.
+        last_pointer = None
+        consecutive = 0
+        repeat_stop = False
+
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected
+            nonlocal n_cmds, done_queued, rejected, last_pointer, consecutive, repeat_stop
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1875,6 +1881,22 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
                     continue
+                # Compare parsed commands before planning or queueing. Preserve
+                # ordinary double presses, scrolling, key repeats and freehand moves.
+                if p.verb in {"el_press", "click", "double", "drag"}:
+                    action = (p.verb, p.args.get("el") if p.verb == "el_press" else p.args.copy())
+                    consecutive = consecutive + 1 if action == last_pointer else 1
+                    last_pointer = action
+                    if consecutive >= 3:
+                        repeat_stop = True
+                        reason = f"Repeated {p.verb} three times in one reply. Stopping before the third command."
+                        self.killswitch.trigger(reason)
+                        self.print(reason)
+                        self._log("reply_repeat_stop", turn=turn, verb=p.verb)
+                        return
+                else:
+                    last_pointer = None
+                    consecutive = 0
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
@@ -1923,6 +1945,9 @@ class Brain:
                 if "\n" in chunk:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
+                    if repeat_stop:
+                        stopped = True
+                        break
                     line_start = now if parser.buffer.strip() else None
                 else:
                     parser.feed(chunk)
@@ -1935,7 +1960,14 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    stats = getattr(self.provider, "timing", None)
+                    raise ProviderError(
+                        f"the planner returned no text | "
+                        f"input={getattr(stats, 'input_tokens', None)} "
+                        f"output={getattr(stats, 'output_tokens', None)} "
+                        f"limit={self.cfg.max_tokens} "
+                        f"truncated={getattr(stats, 'truncated', None)}"
+                    )
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid

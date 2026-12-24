@@ -76,9 +76,13 @@ class OpenAICompatibleProvider:
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+        if self.vendor == "ollama":
+            max_tokens = max(max_tokens, 8192)
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+            if p.get("messages") and p["messages"][0]["role"] == "system":
+                p["messages"][0]["content"] = "/no_think\n" + p["messages"][0]["content"]
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         return p
