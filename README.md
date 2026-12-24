@@ -1,3 +1,20 @@
+## About this personal fork
+
+I maintain this copy of [Freefall](https://github.com/walidboulanouar/freefall)
+under the name WordForSure to learn software development and test Windows
+automation in my own workflow. The original project is the work of Freefall's
+authors and contributors. This fork is independent.
+
+My changes focus on restoring the intended window after terminal confirmations
+and checking foreground focus before Private Drive sends keyboard input.
+I developed these changes with AI assistance and tested them locally with
+Notepad and FL Studio 21. These are early experiments.
+
+The original README follows below. See [LICENSE](LICENSE) for Freefall's
+copyright and license terms.
+
+---
+
 <div align="center">
 
 <a href="https://github.com/voyager67/freefall-windows">
