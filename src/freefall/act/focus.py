@@ -11,10 +11,10 @@ from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
+Voyager adds a Windows CLI reader below. On macOS the frontmost app is read from LaunchServices (`lsappinfo`),
 which is always current: NSWorkspace's frontmostApplication is refreshed on
 the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
+platforms except Windows have no reader (`make_front_app` returns None): no target is
 recorded and keyboard lines go to whichever app has focus, as before.
 """
 
@@ -141,5 +141,71 @@ def bring_to_front(
     return None
 
 
+
+class WindowsFrontApp:
+    """Pin the first observed window per PID. Reject ambiguous PIDs until restart."""
+    def __init__(self, api=None):
+        import threading
+        self.api = api if api is not None else _VoyagerWin32()
+        self.windows = {}
+        self.lock = threading.RLock()
+
+    def front_pid(self):
+        with self.lock:
+            hwnd = self.api.foreground()
+            if not hwnd:
+                return None
+            pid = self.api.owner(hwnd)
+            if not pid or self.api.foreground() != hwnd:
+                return None
+            if self.windows.setdefault(pid, hwnd) != hwnd:
+                self.windows[pid] = None
+                return None
+            return pid
+
+    def activate(self, pid):
+        with self.lock:
+            hwnd = self.windows.get(pid)
+            if not hwnd or self.api.owner(hwnd) != pid:
+                return False
+            # The caller must also read back the foreground before sending keys.
+            return bool(self.api.activate(hwnd))
+
+    def open_app(self, pid):
+        return False  # No launching or forced activation.
+
+    def bundle_id(self, pid):
+        return None  # Unsupported. Never auto-adopt another application.
+
+    def app_name(self, pid):
+        return None  # Avoid collecting document titles.
+
+
+class _VoyagerWin32:
+    def __init__(self):
+        import ctypes as c
+        from ctypes import wintypes as w
+        self.user = c.WinDLL("user32", use_last_error=True)
+        self.foreground = self.user.GetForegroundWindow
+        self.foreground.argtypes = []
+        self.foreground.restype = w.HWND
+        self.activate = self.user.SetForegroundWindow
+        self.activate.argtypes = [w.HWND]
+        self.activate.restype = w.BOOL
+        self.lookup = self.user.GetWindowThreadProcessId
+        self.lookup.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+        self.lookup.restype = w.DWORD
+
+    def owner(self, hwnd):
+        import ctypes as c
+        from ctypes import wintypes as w
+        pid = w.DWORD()
+        if self.lookup(hwnd, c.byref(pid)):
+            return pid.value
+        return None
+
+
 def make_front_app() -> FrontApp | None:
+    if sys.platform == "win32":
+        return WindowsFrontApp()
     return MacFrontApp() if sys.platform == "darwin" else None

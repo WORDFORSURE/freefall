@@ -209,6 +209,77 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+// Voyager: request a single handoff from this client to the private target.
+// No synthetic clicks, forced activation or changes to the input guard.
+fn voyager_handoff(events: &[PlannedEvent], target: TargetBinding) -> Result<Option<HWND>, String> {
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+
+    let mut needs_keys = false;
+    for event in events {
+        match event {
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } => needs_keys = true,
+            PlannedEvent::KeyUp { .. } | PlannedEvent::Sleep { .. } => {}
+            _ => return Ok(None), // Leave pointer and mixed batches unchanged.
+        }
+    }
+    if !needs_keys {
+        return Ok(None);
+    }
+    // SAFETY: foreground handle is queried only and may be null.
+    let initial_input = monitor::user_input_count();
+    // SAFETY: read-only foreground query.
+    let before = unsafe { GetForegroundWindow() };
+    if owned_by(before, target) {
+        return Ok(None);
+    }
+    if before.0.is_null() || probe::pid_of(before) != std::process::id() {
+        return Err("off_target_window: foreground is not this Freefall client".into());
+    }
+    let windows = probe::windows();
+    let top = winlist::paint_order(&windows, target)
+        .last()
+        .map(|(h, _)| probe::hwnd(*h))
+        .ok_or("off_target_window: no visible target")?;
+    // SAFETY: query again after enumerating. Never steal focus from a third app.
+    if !owned_by(top, target) || unsafe { GetForegroundWindow() } != before {
+        return Err("off_target_window: target or foreground changed".into());
+    }
+    // SAFETY: request normal foreground activation of the verified top-level HWND.
+    if !unsafe { SetForegroundWindow(top) }.as_bool() {
+        return Err("off_target_window: Windows declined activation".into());
+    }
+    // Windows may accept the request before the other thread activates.
+    // Observe only. Do not retry activation or send any input during the wait.
+    let started = std::time::Instant::now();
+    let limit = Duration::from_millis(350);
+    loop {
+        if monitor::user_input_count() != initial_input {
+            return Err("off_target_window: user input during activation".into());
+        }
+        if !owned_by(top, target) {
+            return Err("off_target_window: target closed or changed owner".into());
+        }
+        // SAFETY: read-only query. A null handle can be transient.
+        let observed = unsafe { GetForegroundWindow() };
+        if observed == top {
+            return Ok(Some(top));
+        }
+        if !observed.0.is_null() && observed != before {
+            if owned_by(observed, target) {
+                return Err("off_target_window: different window of target app activated".into());
+            }
+            return Err("off_target_window: a different window took focus".into());
+        }
+        if started.elapsed() >= limit {
+            if observed.0.is_null() {
+                return Err("off_target_window: no foreground after 350ms".into());
+            }
+            return Err("off_target_window: Freefall still foreground after 350ms".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
@@ -216,9 +287,12 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let voyager_input = monitor::user_input_count();
+        let mut voyager_window = None;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
+            voyager_window = voyager_handoff(events, target)?;
             let mut cursor = POINT::default();
             // SAFETY: plain reads; results are checked before use.
             let (cursor, front) = unsafe {
@@ -237,6 +311,11 @@ impl WinInput {
                     target,
                 )
             };
+            if let Some(expected) = voyager_window {
+                if front != expected || !owned_by(front, target) {
+                    return Err("off_target_window: focus changed after verification".into());
+                }
+            }
             keys::require_on_target(
                 events,
                 (cursor.x as f64, cursor.y as f64),
@@ -257,6 +336,14 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        if let (Some(expected), Some(bound)) = (voyager_window, target) {
+            modifiers(&self.held)?;
+            // SAFETY: verify again just before dispatch, including process lifetime.
+            let current = unsafe { GetForegroundWindow() };
+            if current != expected || !owned_by(current, bound) || user_input() != voyager_input {
+                return Err("off_target_window: focus or input changed during activation".into());
+            }
+        }
         let driven = keys::drive(
             events,
             screen,
