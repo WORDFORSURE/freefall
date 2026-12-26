@@ -277,3 +277,16 @@ def test_problem_omits_macos_settings_hint_off_darwin(monkeypatch):
     monkeypatch.setattr(local_speech.sys, "platform", "darwin")
     mac_msg = local_speech.problem("parakeet:v3")
     assert mac_msg is not None and "Settings > Voice" in mac_msg
+
+
+@pytest.mark.parametrize(
+    ("override", "lang", "expected"), [("it_IT.UTF-8", "en_US.UTF-8", "it"), ("", "fr.UTF-8", "fr")]
+)
+def test_language_follows_the_effective_linux_messages_locale(monkeypatch, override, lang, expected):
+    monkeypatch.setattr(local_speech.sys, "platform", "linux")
+    monkeypatch.delenv("FREEFALL_SPEECH_LANGUAGE", raising=False)
+    monkeypatch.delenv("LC_MESSAGES", raising=False)
+    monkeypatch.setenv("LC_ALL", override)
+    monkeypatch.setenv("LANG", lang)
+
+    assert local_speech.language(("en", "fr", "it")) == expected
